@@ -40,7 +40,7 @@ Replace the placeholder with your API key; never commit a real key to source con
 
 ## Authentication
 
-Pass the API key explicitly to the constructor. API keys require the relevant scope:
+Create an API key and configure its permissions in the KARIZ platform, then pass that key to the SDK constructor. The SDK does not create API keys or configure permissions. Assign the scopes your application needs:
 
 | Operation | Scope |
 | --- | --- |
@@ -170,7 +170,7 @@ Errors are `KarizError` instances with a `code`, such as `permission_denied`, `i
 
 ## License
 
-This package is proprietary. Use is governed by the terms in [LICENSE](./LICENSE).
+This package is licensed under the [Apache License, Version 2.0](./LICENSE).
 
 ## Links
 
