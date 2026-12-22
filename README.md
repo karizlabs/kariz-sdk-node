@@ -50,7 +50,7 @@ process.on("SIGTERM", () => worker.close());
 - `prefetch` (default 1) is how many messages are handled at the same time.
 - Delivery is **at least once**: a message can arrive twice, so make handlers safe to repeat. `message.id` and `message.attempt` help.
 - While a handler runs, its lease is renewed automatically. If you changed the queue's visibility timeout from the default 60 seconds, pass `visibilityTimeoutSeconds` too.
-- A lost connection is reopened automatically. `onError` receives connection problems; it defaults to `console.error`.
+- A lost connection is reopened automatically, and an idle connection that a proxy closed is reopened silently. `onError` receives real problems (a refused key, a server that cannot be reached); it defaults to `console.error`.
 - `worker.close()` waits for running handlers (30 seconds by default), then disconnects. `kariz.close()` does this for all workers.
 
 `message.data` is parsed JSON, a string for text, or a `Buffer`. `message.body` is always the raw `Buffer`.

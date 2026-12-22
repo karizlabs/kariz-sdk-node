@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { decode, encode } from "../src/services/queue/codec.js";
+import { isRoutineDisconnect } from "../src/services/queue/consumer.js";
 import { Kariz, KarizError } from "../src";
 import { parseTarget } from "../src/transport.js";
 
@@ -44,5 +45,15 @@ describe("Kariz", () => {
     expect(() => kariz.queue("bad name")).toThrow(KarizError);
     expect(() => kariz.queue("welcome-emails")).not.toThrow();
     if (saved) process.env.KARIZ_API_KEY = saved;
+  });
+});
+
+describe("isRoutineDisconnect", () => {
+  it("is quiet only for a connection that lived a while and dropped", () => {
+    expect(isRoutineDisconnect("unavailable", 3_600_000)).toBe(true);
+    expect(isRoutineDisconnect("unknown", 20_000)).toBe(true);
+    expect(isRoutineDisconnect("unavailable", 500)).toBe(false);
+    expect(isRoutineDisconnect("permission_denied", 3_600_000)).toBe(false);
+    expect(isRoutineDisconnect("invalid_argument", 3_600_000)).toBe(false);
   });
 });

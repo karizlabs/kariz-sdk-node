@@ -38,6 +38,13 @@ export interface Worker {
 type Stream = ClientDuplexStream<any, any>;
 
 // A key created a moment ago may not have reached Queue yet, and Queue answers permission_denied for unknown keys.
+const ROUTINE_SESSION_MS = 10_000;
+
+/** A connection that worked for a while and then dropped (idle timeout, proxy or server restart) is reopened without a report. */
+export function isRoutineDisconnect(code: string, livedMs: number): boolean {
+  return livedMs >= ROUTINE_SESSION_MS && (code === "unavailable" || code === "unknown" || code === "timeout");
+}
+
 const RETRYABLE = new Set(["unavailable", "permission_denied"]);
 
 class LeaseKeeper {
@@ -156,14 +163,14 @@ export class ConsumerWorker implements Worker {
         received = await this.session();
       } catch (error) {
         const failure = fromGrpc(error);
-        this.report(failure);
+        if (!isRoutineDisconnect(failure.code, Date.now() - startedAt)) this.report(failure);
         if (failure.code === "invalid_argument") {
           this.closing = true;
           break;
         }
       }
       if (this.closing) break;
-      if (received || Date.now() - startedAt > 10_000) delay = 500;
+      if (received || Date.now() - startedAt > ROUTINE_SESSION_MS) delay = 500;
       await sleep(jitter(delay), this.abort.signal);
       delay = Math.min(delay * 2, 15_000);
     }
