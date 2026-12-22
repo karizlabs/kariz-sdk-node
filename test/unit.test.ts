@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { decode, encode } from "../src/codec.js";
-import { KarizError } from "../src/errors.js";
-import { Kariz } from "../src/index.js";
+import { Kariz, KarizError } from "../src";
 import { parseTarget } from "../src/transport.js";
 
 describe("codec", () => {

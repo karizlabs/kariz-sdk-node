@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, describe, expect, it } from "vitest";
-import { Kariz, KarizError, NonRetryableError, type Message } from "../src/index.js";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { Kariz, KarizError, NonRetryableError, type Message } from "../src";
 import { Transport } from "../src/transport.js";
 
 const url = process.env.KARIZ_TEST_URL;
@@ -8,10 +8,15 @@ const key = process.env.KARIZ_TEST_KEY;
 const run = url && key ? describe : describe.skip;
 
 run("against a real Queue", () => {
-  const kariz = new Kariz({ apiKey: key!, url: url! });
-  const admin = new Transport(url!, key!);
+  let kariz: Kariz;
+  let admin: Transport;
   const name = () => `sdk-${randomUUID().slice(0, 8)}`;
   const quiet = { onError: () => {} };
+
+  beforeAll(() => {
+    kariz = new Kariz({ apiKey: key!, url: url! });
+    admin = new Transport(url!, key!);
+  });
 
   afterAll(async () => {
     await kariz.close({ timeoutMs: 2000 });

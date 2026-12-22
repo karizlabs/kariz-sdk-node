@@ -69,6 +69,8 @@ Local addresses use plain gRPC; everything else uses TLS.
 
 ## Development
 
+Development tooling follows Vitest's Node.js engine requirement (currently Node 20, 22, or 24+). The published SDK supports Node.js 18 or newer.
+
 ```sh
 npm install
 npm test                      # unit tests
