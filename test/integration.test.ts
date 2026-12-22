@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Kariz, KarizError, NonRetryableError, type Message } from "../src";
-import { Transport } from "../src/transport.js";
+import { QueueTransport as Transport } from "../src/services/queue/transport.js";
 
 const url = process.env.KARIZ_TEST_URL;
 const key = process.env.KARIZ_TEST_KEY;

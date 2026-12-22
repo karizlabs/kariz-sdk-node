@@ -1,23 +1,9 @@
 import * as grpc from "@grpc/grpc-js";
-import * as protoLoader from "@grpc/proto-loader";
-import { descriptor } from "./descriptor.js";
 import { KarizError, fromGrpc } from "./errors.js";
 
 export const DEFAULT_URL = "kariz.net:443";
 
 const MAX_MESSAGE_BYTES = 6 * 1024 * 1024;
-
-const definition = protoLoader.fromJSON(descriptor as any, {
-  keepCase: false,
-  longs: Number,
-  enums: String,
-  defaults: true,
-  oneofs: true,
-});
-const loaded = grpc.loadPackageDefinition(definition) as unknown as {
-  kariz: { queue: { v1: { QueueService: grpc.ServiceClientConstructor } } };
-};
-const QueueService = loaded.kariz.queue.v1.QueueService;
 
 export function parseTarget(url: string): { target: string; secure: boolean } {
   let rest = url.trim();
@@ -36,15 +22,15 @@ export function parseTarget(url: string): { target: string; secure: boolean } {
   return { target: rest, secure };
 }
 
-export class Transport {
-  private readonly client: grpc.Client & Record<string, (...args: any[]) => any>;
+export class RpcTransport {
+  private readonly client: InstanceType<grpc.ServiceClientConstructor>;
   private readonly metadata: grpc.Metadata;
 
-  constructor(url: string, apiKey: string) {
+  constructor(url: string, apiKey: string, service: grpc.ServiceClientConstructor) {
     const { target, secure } = parseTarget(url);
     this.metadata = new grpc.Metadata();
     this.metadata.set("authorization", `Bearer ${apiKey}`);
-    this.client = new QueueService(
+    this.client = new service(
       target,
       secure ? grpc.credentials.createSsl() : grpc.credentials.createInsecure(),
       {
@@ -54,20 +40,35 @@ export class Transport {
         "grpc.keepalive_timeout_ms": 20_000,
         "grpc.primary_user_agent": "kariz-sdk-node",
       },
-    ) as any;
+    );
   }
 
   unary<T = any>(method: string, request: object, timeoutMs = 30_000): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-      this.client[method]!(request, this.metadata, { deadline: Date.now() + timeoutMs }, (error: unknown, response: T) => {
-        if (error) reject(fromGrpc(error));
-        else resolve(response);
-      });
+      const call = this.client[method];
+      if (typeof call !== "function") {
+        reject(new KarizError("invalid_argument", `unknown RPC method: ${method}`));
+        return;
+      }
+      call.call(
+        this.client,
+        request,
+        this.metadata,
+        { deadline: Date.now() + timeoutMs },
+        (error: unknown, response: T) => {
+          if (error) reject(fromGrpc(error));
+          else resolve(response);
+        },
+      );
     });
   }
 
-  consume(): grpc.ClientDuplexStream<any, any> {
-    return this.client["consume"]!(this.metadata);
+  duplexStream<Request, Response>(method: string): grpc.ClientDuplexStream<Request, Response> {
+    const call = this.client[method];
+    if (typeof call !== "function") {
+      throw new KarizError("invalid_argument", `unknown RPC method: ${method}`);
+    }
+    return call.call(this.client, this.metadata) as grpc.ClientDuplexStream<Request, Response>;
   }
 
   close(): void {

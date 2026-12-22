@@ -1,8 +1,8 @@
 import type { ClientDuplexStream } from "@grpc/grpc-js";
 import { decode } from "./codec.js";
-import { KarizError, NonRetryableError, fromGrpc } from "./errors.js";
-import type { Transport } from "./transport.js";
-import { jitter, sleep } from "./util.js";
+import { KarizError, NonRetryableError, fromGrpc } from "../../errors.js";
+import type { QueueTransport } from "./transport.js";
+import { jitter, sleep } from "../../util.js";
 
 export interface Message<T = any> {
   id: string;
@@ -98,7 +98,7 @@ export class ConsumerWorker implements Worker {
   private readonly onError: (error: Error) => void;
 
   constructor(
-    private readonly transport: Transport,
+    private readonly transport: QueueTransport,
     private readonly queue: string,
     private readonly handler: Handler<unknown>,
     options: ConsumeOptions,

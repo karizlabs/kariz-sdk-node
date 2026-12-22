@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decode, encode } from "../src/codec.js";
+import { decode, encode } from "../src/services/queue/codec.js";
 import { Kariz, KarizError } from "../src";
 import { parseTarget } from "../src/transport.js";
 

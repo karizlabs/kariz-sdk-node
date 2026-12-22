@@ -62,10 +62,10 @@ Failures are `KarizError` with a `code`: `permission_denied` (also for a wrong o
 ## Testing locally
 
 ```sh
-KARIZ_QUEUE_URL=localhost:3002 KARIZ_API_KEY=krz_test_... node app.js
+KARIZ_URL=localhost:3002 KARIZ_API_KEY=krz_test_... node app.js
 ```
 
-Local addresses use plain gRPC; everything else uses TLS.
+Local addresses use plain gRPC; everything else uses TLS. `KARIZ_QUEUE_URL` remains supported as a legacy fallback.
 
 ## Development
 
@@ -75,5 +75,9 @@ Development tooling follows Vitest's Node.js engine requirement (currently Node 
 npm install
 npm test                      # unit tests
 KARIZ_TEST_URL=localhost:3002 KARIZ_TEST_KEY=krz_test_... npm test   # plus tests against a running Queue
-npm run generate              # after changing proto/queue.proto (copy it from kariz-queue first)
+npm run generate              # after changing proto/queue/v1/queue.proto (copy it from kariz-queue first)
 ```
+
+### Adding a service
+
+Shared gRPC setup, authentication metadata, deadlines, and error mapping live in `src/transport.ts`. Keep each service's implementation and generated protocol descriptor under its own `src/services/<service>` and `proto/<service>/v1` directories; `src/services/queue` is the current example. Service-specific transports reuse the shared `RpcTransport`, and the service API is exposed through `Kariz`.

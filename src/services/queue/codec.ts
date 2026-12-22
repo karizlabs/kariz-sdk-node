@@ -1,4 +1,4 @@
-import { KarizError } from "./errors.js";
+import { KarizError } from "../../errors.js";
 
 export const MAX_PAYLOAD_BYTES = 5_000_000;
 

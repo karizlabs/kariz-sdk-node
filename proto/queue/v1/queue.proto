@@ -1,3 +1,4 @@
+// Queue service gRPC contract.
 syntax = "proto3";
 package kariz.queue.v1;
 option go_package = "kariz-queue/gen/queuev1;queuev1";

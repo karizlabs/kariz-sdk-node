@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { encode } from "./codec.js";
 import { ConsumerWorker, type ConsumeOptions, type Handler, type Worker } from "./consumer.js";
-import { KarizError } from "./errors.js";
-import type { Transport } from "./transport.js";
-import { jitter, sleep } from "./util.js";
+import { KarizError } from "../../errors.js";
+import type { QueueTransport } from "./transport.js";
+import { jitter, sleep } from "../../util.js";
 
 export interface SendOptions {
   /** Makes retries safe: sending the same ID with the same content again is a no-op. A random one is used when omitted. */
@@ -28,7 +28,7 @@ const RETRYABLE = new Set(["unavailable", "permission_denied"]);
 
 export class Queue {
   constructor(
-    private readonly transport: Transport,
+    private readonly transport: QueueTransport,
     readonly name: string,
     private readonly track: (worker: Worker) => void,
   ) {

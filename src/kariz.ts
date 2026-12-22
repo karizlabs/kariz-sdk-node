@@ -1,17 +1,21 @@
 import { KarizError } from "./errors.js";
-import { Queue } from "./queue.js";
-import type { Worker } from "./consumer.js";
-import { DEFAULT_URL, Transport } from "./transport.js";
+import { Queue } from "./services/queue/queue.js";
+import type { Worker } from "./services/queue/consumer.js";
+import { QueueTransport } from "./services/queue/transport.js";
+import { DEFAULT_URL, RpcTransport } from "./transport.js";
 
 export interface KarizOptions {
   /** Defaults to the KARIZ_API_KEY environment variable. */
   apiKey?: string;
-  /** Only for testing against another server. Defaults to KARIZ_QUEUE_URL, then the KARIZ service. */
+  /** Shared gRPC endpoint. Defaults to KARIZ_URL, then KARIZ_QUEUE_URL, then the KARIZ service. */
   url?: string;
 }
 
 export class Kariz {
-  private readonly transport: Transport;
+  private readonly apiKey: string;
+  private readonly url: string;
+  private readonly transport: QueueTransport;
+  private readonly transports = new Set<RpcTransport>();
   private readonly workers = new Set<Worker>();
 
   constructor(options: KarizOptions = {}) {
@@ -19,7 +23,14 @@ export class Kariz {
     if (!apiKey) {
       throw new KarizError("unauthenticated", "apiKey is missing: pass it or set KARIZ_API_KEY");
     }
-    this.transport = new Transport(options.url ?? process.env.KARIZ_QUEUE_URL ?? DEFAULT_URL, apiKey);
+    this.apiKey = apiKey;
+    this.url = options.url ?? process.env.KARIZ_URL ?? process.env.KARIZ_QUEUE_URL ?? DEFAULT_URL;
+    this.transport = this.registerTransport(new QueueTransport(this.url, this.apiKey));
+  }
+
+  private registerTransport<T extends RpcTransport>(transport: T): T {
+    this.transports.add(transport);
+    return transport;
   }
 
   queue(name: string): Queue {
@@ -32,6 +43,6 @@ export class Kariz {
   /** Stops all workers of this client, waits for their running handlers, then closes the connection. */
   async close(options: { timeoutMs?: number } = {}): Promise<void> {
     await Promise.all([...this.workers].map((worker) => worker.close(options)));
-    this.transport.close();
+    for (const transport of this.transports) transport.close();
   }
 }
