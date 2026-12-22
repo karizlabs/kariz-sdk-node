@@ -4,6 +4,27 @@ import { ConsumerWorker, type ConsumeOptions, type Handler, type Worker } from "
 import { KarizError } from "../../errors.js";
 import type { QueueTransport } from "./transport.js";
 import { jitter, sleep } from "../../util.js";
+import {
+  ackMessage,
+  createQueue,
+  deleteQueue,
+  extendMessageLease,
+  getDeadLetter,
+  getQueue,
+  listDeadLetters,
+  nackMessage,
+  redrive,
+  updateQueue,
+  type DeadLetter,
+  type DeadLetterWithData,
+  type LeaseResult,
+  type ListOptions,
+  type NackOptions,
+  type QueueInfo,
+  type QueueStats,
+  type RedriveOptions,
+  type UpdateQueueOptions,
+} from "./management.js";
 
 export interface SendOptions {
   /** Makes retries safe: sending the same ID with the same content again is a no-op. A random one is used when omitted. */
@@ -73,5 +94,60 @@ export class Queue {
     this.track(worker);
     worker.start();
     return worker;
+  }
+
+  /** Creates the queue explicitly. Fails with already_exists when the name is taken. Needs queue:create. */
+  create(): Promise<void> {
+    return createQueue(this.transport, this.name);
+  }
+
+  /** Needs queue:manage. */
+  info(): Promise<QueueStats> {
+    return getQueue(this.transport, this.name);
+  }
+
+  update(options: UpdateQueueOptions): Promise<QueueInfo> {
+    return updateQueue(this.transport, this.name, options);
+  }
+
+  /** While paused, nothing is delivered and sending fails. Messages stay in the queue. */
+  async pause(): Promise<void> {
+    await updateQueue(this.transport, this.name, { status: "paused" });
+  }
+
+  async resume(): Promise<void> {
+    await updateQueue(this.transport, this.name, { status: "active" });
+  }
+
+  /** Starts the deletion of the queue and all its messages; it finishes in the background. */
+  delete(): Promise<void> {
+    return deleteQueue(this.transport, this.name);
+  }
+
+  deadLetters(options?: ListOptions): AsyncGenerator<DeadLetter> {
+    return listDeadLetters(this.transport, this.name, options);
+  }
+
+  deadLetter<T = any>(messageId: string): Promise<DeadLetterWithData<T>> {
+    return getDeadLetter<T>(this.transport, this.name, messageId);
+  }
+
+  /** Gives dead-lettered messages a new set of attempts. Returns how many were redriven. */
+  redrive(options: RedriveOptions): Promise<number> {
+    return redrive(this.transport, this.name, options);
+  }
+
+  /** Acknowledges a message by its ID, from any process. Needs queue:consume. */
+  ack(messageId: string): Promise<"acked" | "already_acked"> {
+    return ackMessage(this.transport, this.name, messageId);
+  }
+
+  /** Returns false when the message is not in flight. */
+  nack(messageId: string, options?: NackOptions): Promise<boolean> {
+    return nackMessage(this.transport, this.name, messageId, options);
+  }
+
+  extendLease(messageId: string): Promise<LeaseResult> {
+    return extendMessageLease(this.transport, this.name, messageId);
   }
 }

@@ -55,6 +55,45 @@ process.on("SIGTERM", () => worker.close());
 
 `message.data` is parsed JSON, a string for text, or a `Buffer`. `message.body` is always the raw `Buffer`.
 
+## Manage queues
+
+These need an API key with `queue:manage` (`ack`, `nack` and `extendLease` need `queue:consume`).
+
+```ts
+const queue = kariz.queue("welcome-emails");
+
+await queue.create();                 // fails with already_exists if the name is taken
+const info = await queue.info();      // status plus ready, delayed, inFlight, deadLettered
+await queue.update({ maxAttempts: 5, visibilityTimeoutSeconds: 120 });
+await queue.pause();                  // nothing is delivered and send() fails; messages stay
+await queue.resume();
+await queue.delete();                 // finishes in the background
+
+for await (const q of kariz.queues()) console.log(q.name, q.status);
+```
+
+`maxAttempts` (1 to 50) is the number of tries before a message goes to the dead letters, and `visibilityTimeoutSeconds` (1 to 43200) is how long a delivered message is hidden from others. Each applies to messages and deliveries made after the change. If you change the visibility timeout, pass the same value to `consume`.
+
+### Dead letters
+
+```ts
+for await (const dead of queue.deadLetters()) {
+  console.log(dead.messageId, dead.lastErrorMessage);
+}
+const one = await queue.deadLetter("order-42");        // includes data
+await queue.redrive({ messageIds: ["order-42"] });     // or { all: true }; returns the count
+```
+
+### Settle by message ID
+
+From any process, with no open consumer:
+
+```ts
+await queue.ack("order-42");                           // "acked" or "already_acked"
+await queue.nack("order-42", { retryable: false });    // false if it is not in flight
+await queue.extendLease("order-42");
+```
+
 ## Errors
 
 Failures are `KarizError` with a `code`: `permission_denied` (also for a wrong or revoked key), `invalid_argument`, `already_exists` (same `messageId`, different content), `payload_too_large`, `unavailable`, `timeout`, and others.

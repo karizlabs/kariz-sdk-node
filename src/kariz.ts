@@ -1,5 +1,6 @@
 import { KarizError } from "./errors.js";
 import { Queue } from "./services/queue/queue.js";
+import { listQueues, type ListOptions, type QueueInfo } from "./services/queue/management.js";
 import type { Worker } from "./services/queue/consumer.js";
 import { QueueTransport } from "./services/queue/transport.js";
 import { DEFAULT_URL, RpcTransport } from "./transport.js";
@@ -38,6 +39,11 @@ export class Kariz {
       this.workers.add(worker);
       void worker.closed.then(() => this.workers.delete(worker));
     });
+  }
+
+  /** Lists all queues of the project. Needs queue:manage. */
+  queues(options?: ListOptions): AsyncGenerator<QueueInfo> {
+    return listQueues(this.transport, options);
   }
 
   /** Stops all workers of this client, waits for their running handlers, then closes the connection. */

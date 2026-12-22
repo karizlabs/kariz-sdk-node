@@ -160,4 +160,129 @@ run("against a real Queue", () => {
     await expect(wrong.queue(name()).send("x")).rejects.toSatisfy((e: unknown) => e instanceof KarizError && e.code === "permission_denied");
     await wrong.close();
   }, 15_000);
+
+  describe("management", () => {
+    const settled = async (queue: ReturnType<Kariz["queue"]>) => {
+      const info = await queue.info();
+      return info.ready + info.inFlight + info.delayed + info.deadLettered;
+    };
+
+    it("creates, inspects, updates, pauses and resumes a queue", async () => {
+      const queue = kariz.queue(name());
+      await queue.create();
+      await expect(queue.create()).rejects.toMatchObject({ code: "already_exists" });
+
+      const info = await queue.info();
+      expect(info).toMatchObject({ name: queue.name, status: "active", ready: 0, inFlight: 0 });
+      expect(info.createdAt.getTime()).toBeGreaterThan(Date.now() - 60_000);
+
+      const updated = await queue.update({ maxAttempts: 5, visibilityTimeoutSeconds: 120 });
+      expect(updated).toMatchObject({ maxAttempts: 5, visibilityTimeoutSeconds: 120 });
+
+      await queue.pause();
+      expect((await queue.info()).status).toBe("paused");
+      await expect(queue.send("x")).rejects.toMatchObject({ code: "failed_precondition" });
+      await queue.resume();
+      expect((await queue.info()).status).toBe("active");
+      await queue.send("x");
+      expect((await queue.info()).ready).toBe(1);
+
+      await expect(queue.update({})).rejects.toMatchObject({ code: "invalid_argument" });
+      await expect(queue.update({ maxAttempts: 99 })).rejects.toMatchObject({ code: "invalid_argument" });
+    });
+
+    it("lists queues across pages", async () => {
+      const prefix = name();
+      for (const suffix of ["a", "b", "c"]) await kariz.queue(`${prefix}-${suffix}`).create();
+      const found: string[] = [];
+      for await (const queue of kariz.queues({ pageSize: 2 })) {
+        if (queue.name.startsWith(prefix)) found.push(queue.name);
+      }
+      expect(found.sort()).toEqual([`${prefix}-a`, `${prefix}-b`, `${prefix}-c`]);
+    });
+
+    it("lists, reads and redrives dead letters", async () => {
+      const queue = kariz.queue(name());
+      let failing = true;
+      const handled: string[] = [];
+      const worker = queue.consume(
+        (message) => {
+          handled.push(message.id);
+          if (failing) throw new NonRetryableError("cannot handle this");
+        },
+        quiet,
+      );
+      await queue.send({ order: 1 }, { messageId: "order-1" });
+      await queue.send("plain text", { messageId: "order-2" });
+      await waitFor(() => (handled.length === 2 ? true : undefined));
+      await new Promise((resolve) => setTimeout(resolve, 500));
+
+      const letters: string[] = [];
+      for await (const letter of queue.deadLetters({ pageSize: 1 })) letters.push(letter.messageId);
+      expect(letters.sort()).toEqual(["order-1", "order-2"]);
+
+      const one = await queue.deadLetter("order-1");
+      expect(one).toMatchObject({ data: { order: 1 }, lastErrorCode: "NonRetryableError", lastErrorMessage: "cannot handle this", attemptCount: 1 });
+      expect((await queue.deadLetter("order-2")).data).toBe("plain text");
+      await expect(queue.deadLetter("missing")).rejects.toMatchObject({ code: "not_found" });
+
+      failing = false;
+      expect(await queue.redrive({ messageIds: ["order-1"] })).toBe(1);
+      expect(await queue.redrive({ all: true })).toBe(1);
+      await waitFor(() => (handled.length === 4 ? true : undefined));
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(await settled(queue)).toBe(0);
+      await worker.close();
+    }, 30_000);
+
+    it("settles a message by its ID from outside the worker", async () => {
+      const queue = kariz.queue(name());
+      let release!: () => void;
+      let releaseSecond!: () => void;
+      const gates = [new Promise<void>((resolve) => (release = resolve)), new Promise<void>((resolve) => (releaseSecond = resolve))];
+      let started = 0;
+      const worker = queue.consume(async () => {
+        await gates[started++];
+      }, quiet);
+      await queue.send("a", { messageId: "m-ack" });
+      await waitFor(() => (started === 1 ? true : undefined));
+
+      const lease = await queue.extendLease("m-ack");
+      expect(lease.accepted).toBe(true);
+      expect(lease.leaseUntil.getTime()).toBeGreaterThan(Date.now());
+      expect(await queue.ack("m-ack")).toBe("acked");
+      expect(await queue.ack("m-ack")).toBe("already_acked");
+      expect(await queue.nack("m-ack")).toBe(false);
+      release();
+
+      await queue.send("b", { messageId: "m-nack" });
+      await waitFor(() => (started === 2 ? true : undefined));
+      expect(await queue.nack("m-nack", { retryable: false, errorCode: "manual", errorMessage: "stopped by hand" })).toBe(true);
+      expect((await queue.deadLetter("m-nack")).lastErrorCode).toBe("manual");
+      releaseSecond();
+      await expect(queue.ack("missing")).rejects.toMatchObject({ code: "not_found" });
+      await worker.close();
+    });
+
+    it("deletes a queue", async () => {
+      const queue = kariz.queue(name());
+      await queue.create();
+      await queue.delete();
+      const gone = await new Promise<boolean>((resolve) => {
+        const started = Date.now();
+        const poll = async () => {
+          try {
+            const info = await queue.info();
+            if (info.status !== "deleting" && Date.now() - started > 15_000) return resolve(false);
+          } catch (error) {
+            if (error instanceof KarizError && error.code === "not_found") return resolve(true);
+          }
+          if (Date.now() - started > 15_000) return resolve(false);
+          setTimeout(poll, 300);
+        };
+        void poll();
+      });
+      expect(gone).toBe(true);
+    }, 30_000);
+  });
 });

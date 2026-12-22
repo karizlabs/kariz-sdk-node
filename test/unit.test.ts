@@ -57,3 +57,18 @@ describe("isRoutineDisconnect", () => {
     expect(isRoutineDisconnect("invalid_argument", 3_600_000)).toBe(false);
   });
 });
+
+describe("queue management validation", () => {
+  const queue = new Kariz({ apiKey: "krz_test", url: "localhost:1" }).queue("checks");
+
+  it("rejects bad arguments before any request is made", async () => {
+    await expect(queue.update({})).rejects.toMatchObject({ code: "invalid_argument" });
+    await expect(queue.update({ maxAttempts: 0 })).rejects.toMatchObject({ code: "invalid_argument" });
+    await expect(queue.update({ visibilityTimeoutSeconds: 43_201 })).rejects.toMatchObject({ code: "invalid_argument" });
+    await expect(queue.update({ status: "deleting" as never })).rejects.toMatchObject({ code: "invalid_argument" });
+    await expect(queue.redrive({ messageIds: [] })).rejects.toMatchObject({ code: "invalid_argument" });
+    await expect(queue.ack("")).rejects.toMatchObject({ code: "invalid_argument" });
+    await expect(queue.deadLetter("x".repeat(256))).rejects.toMatchObject({ code: "invalid_argument" });
+    await expect(queue.deadLetters({ pageSize: 101 }).next()).rejects.toMatchObject({ code: "invalid_argument" });
+  });
+});
