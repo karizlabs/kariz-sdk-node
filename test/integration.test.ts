@@ -107,7 +107,7 @@ run("against a real Queue", () => {
         await new Promise((resolve) => setTimeout(resolve, 9000));
         done = true;
       },
-      { visibilityTimeoutSeconds: 3, ...quiet },
+      { visibilityTimeoutSeconds: 3, autoExtendLease: true, ...quiet },
     );
     await queue.send({ slow: true });
     await waitFor(() => (done ? true : undefined), 20_000);
@@ -297,7 +297,12 @@ run("against a real Queue", () => {
       const queue = kariz.queue(name());
       await shortLease(queue);
       const seen: string[] = [];
-      const worker = queue.consume((message) => void seen.push(message.id), { autoAck: false, visibilityTimeoutSeconds: 2, ...quiet });
+      const worker = queue.consume((message) => void seen.push(message.id), {
+        autoAck: false,
+        autoExtendLease: true,
+        visibilityTimeoutSeconds: 2,
+        ...quiet,
+      });
       await queue.send("one", { messageId: "first" });
       await waitFor(() => (seen.length === 1 ? true : undefined));
 
@@ -380,7 +385,7 @@ run("against a real Queue", () => {
       await worker.close();
     });
 
-    it("stops renewing the lease when autoExtendLease is off", async () => {
+    it("does not renew the lease by default", async () => {
       const queue = kariz.queue(name());
       await shortLease(queue);
       const attempts: number[] = [];
@@ -389,7 +394,7 @@ run("against a real Queue", () => {
           attempts.push(message.attempt);
           if (message.attempt > 1) return message.ack();
         },
-        { autoAck: false, autoExtendLease: false, visibilityTimeoutSeconds: 2, prefetch: 2, ...quiet },
+        { autoAck: false, visibilityTimeoutSeconds: 2, prefetch: 2, ...quiet },
       );
       await queue.send("a");
       await waitFor(() => (attempts.length === 2 ? true : undefined), 20_000);

@@ -41,7 +41,7 @@ export interface ConsumeOptions {
    * and returns to the queue if the worker stops renewing its lease.
    */
   autoAck?: boolean;
-  /** Renews the lease of a message until it is settled. Default true. Turn it off to manage leases yourself. */
+  /** Renews the lease of a message until it is settled. Default false. */
   autoExtendLease?: boolean;
   /** Connection problems and settlement warnings. Defaults to console.error. */
   onError?: (error: Error) => void;
@@ -144,7 +144,7 @@ export class ConsumerWorker implements Worker {
       throw new KarizError("invalid_argument", "prefetch must be an integer from 1 to 100");
     }
     this.autoAck = options.autoAck ?? true;
-    this.autoExtendLease = options.autoExtendLease ?? true;
+    this.autoExtendLease = options.autoExtendLease ?? false;
     const visibility = options.visibilityTimeoutSeconds ?? 60;
     if (!(visibility >= 1)) throw new KarizError("invalid_argument", "visibilityTimeoutSeconds must be at least 1");
     this.leaseMs = visibility * 1000;

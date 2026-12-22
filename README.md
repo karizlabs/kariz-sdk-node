@@ -49,7 +49,7 @@ process.on("SIGTERM", () => worker.close());
 - Throw `NonRetryableError` to skip the retries.
 - `prefetch` (default 1) is how many messages are handled at the same time.
 - Delivery is **at least once**: a message can arrive twice, so make handlers safe to repeat. `message.id` and `message.attempt` help.
-- While a handler runs, its lease is renewed automatically. If you changed the queue's visibility timeout from the default 60 seconds, pass `visibilityTimeoutSeconds` too.
+- Lease renewal is off by default. Set `autoExtendLease: true` for handlers that can run longer than the queue's visibility timeout; if that timeout is not 60 seconds, pass the same `visibilityTimeoutSeconds` to `consume`.
 - A lost connection is reopened automatically, and an idle connection that a proxy closed is reopened silently. `onError` receives real problems (a refused key, a server that cannot be reached); it defaults to `console.error`.
 - `worker.close()` waits for running handlers (30 seconds by default), then disconnects. `kariz.close()` does this for all workers.
 
@@ -68,7 +68,7 @@ queue.consume(async (message) => {
 
 - With `autoAck: false` the SDK never acknowledges or gives a message back for you, not even when the handler throws (the error goes to `onError`). The message methods work in the default mode too, and calling `ack()` twice is harmless.
 - You do not have to settle inside the handler. Keep the `message` and call `message.ack()` later, or settle from any process with just the ID: `queue.ack(message.id)`.
-- While a message is open, the SDK keeps renewing its lease, so it is not handed to someone else. Turn that off with `autoExtendLease: false`. If the handler throws, or the worker stops, the renewals stop and the message returns after its lease runs out.
+- Lease renewal is off by default. Set `autoExtendLease: true` to keep renewing an open message until it is settled; otherwise it returns to the queue when its lease expires. If the handler throws with `autoAck: false`, or the worker stops, renewals stop and the message returns after its lease runs out.
 - An open message uses one of the `prefetch` slots. The slot is freed when the message is settled, also from another process.
 - `worker.close()` does not wait for messages you left open.
 - Settling by ID acknowledges the message even if its lease already ran out and someone else has it, so make handlers safe to repeat.
