@@ -285,4 +285,116 @@ run("against a real Queue", () => {
       expect(gone).toBe(true);
     }, 30_000);
   });
+
+  describe("manual control", () => {
+    const stats = async (queue: ReturnType<Kariz["queue"]>) => admin.unary("getQueue", { queue: queue.name });
+    const shortLease = async (queue: ReturnType<Kariz["queue"]>) => {
+      await queue.create();
+      await queue.update({ visibilityTimeoutSeconds: 2 });
+    };
+
+    it("keeps a message open after the handler returns, and acknowledges it from outside", async () => {
+      const queue = kariz.queue(name());
+      await shortLease(queue);
+      const seen: string[] = [];
+      const worker = queue.consume((message) => void seen.push(message.id), { autoAck: false, visibilityTimeoutSeconds: 2, ...quiet });
+      await queue.send("one", { messageId: "first" });
+      await waitFor(() => (seen.length === 1 ? true : undefined));
+
+      await new Promise((resolve) => setTimeout(resolve, 5500));
+      expect(seen).toEqual(["first"]);
+      expect((await stats(queue)).inFlight).toBe(1);
+
+      expect(await queue.ack("first")).toBe("acked");
+      await queue.send("two", { messageId: "second" });
+      await waitFor(() => (seen.length === 2 ? true : undefined));
+      expect(seen).toEqual(["first", "second"]);
+      await queue.ack("second");
+      await worker.close();
+      expect((await stats(queue)).inFlight).toBe(0);
+    }, 30_000);
+
+    it("lets the handler keep the message and settle it later with message.ack()", async () => {
+      const queue = kariz.queue(name());
+      const kept: Message[] = [];
+      const worker = queue.consume((message) => void kept.push(message), { autoAck: false, ...quiet });
+      await queue.send("a");
+      const message = await waitFor(() => kept[0]);
+      await message.extendLease();
+      await message.ack();
+      await message.ack();
+      await expect(message.nack()).rejects.toMatchObject({ code: "failed_precondition" });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const info = await stats(queue);
+      expect(info.ready + info.inFlight + info.deadLettered).toBe(0);
+      await worker.close();
+    });
+
+    it("does not settle a message when the handler throws and autoAck is off", async () => {
+      const queue = kariz.queue(name());
+      await shortLease(queue);
+      const attempts: number[] = [];
+      const errors: string[] = [];
+      const worker = queue.consume(
+        (message) => {
+          attempts.push(message.attempt);
+          if (message.attempt === 1) throw new Error("boom");
+          return message.ack();
+        },
+        { autoAck: false, visibilityTimeoutSeconds: 2, prefetch: 2, onError: (error) => void errors.push(error.message) },
+      );
+      await queue.send("a");
+      await waitFor(() => (attempts.length === 1 ? true : undefined));
+      expect((await stats(queue)).inFlight).toBe(1);
+      expect(errors.some((text) => text.includes("stays open"))).toBe(true);
+      await waitFor(() => (attempts.length === 2 ? true : undefined), 20_000);
+      expect(attempts).toEqual([1, 2]);
+      await worker.close();
+    }, 30_000);
+
+    it("honours message.nack() and message.ack() inside an automatic handler", async () => {
+      const queue = kariz.queue(name());
+      const errors: string[] = [];
+      let calls = 0;
+      const worker = queue.consume(
+        async (message) => {
+          calls++;
+          if (message.data === "reject") await message.nack({ retryable: false, errorCode: "mine" });
+          else {
+            await message.ack();
+            throw new Error("late failure");
+          }
+        },
+        { onError: (error) => void errors.push(error.message) },
+      );
+      await queue.send("reject", { messageId: "r" });
+      await queue.send("accept", { messageId: "a" });
+      await waitFor(() => (calls === 2 ? true : undefined));
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      expect((await queue.deadLetter("r")).lastErrorCode).toBe("mine");
+      const info = await stats(queue);
+      expect(info.deadLettered).toBe(1);
+      expect(info.ready + info.inFlight).toBe(0);
+      expect(calls).toBe(2);
+      expect(errors).toContain("late failure");
+      await worker.close();
+    });
+
+    it("stops renewing the lease when autoExtendLease is off", async () => {
+      const queue = kariz.queue(name());
+      await shortLease(queue);
+      const attempts: number[] = [];
+      const worker = queue.consume(
+        (message) => {
+          attempts.push(message.attempt);
+          if (message.attempt > 1) return message.ack();
+        },
+        { autoAck: false, autoExtendLease: false, visibilityTimeoutSeconds: 2, prefetch: 2, ...quiet },
+      );
+      await queue.send("a");
+      await waitFor(() => (attempts.length === 2 ? true : undefined), 20_000);
+      expect(attempts).toEqual([1, 2]);
+      await worker.close();
+    }, 30_000);
+  });
 });

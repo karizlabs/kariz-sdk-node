@@ -1,6 +1,7 @@
 import type { ClientDuplexStream } from "@grpc/grpc-js";
 import { decode } from "./codec.js";
 import { KarizError, NonRetryableError, fromGrpc } from "../../errors.js";
+import type { NackOptions } from "./management.js";
 import type { QueueTransport } from "./transport.js";
 import { jitter, sleep } from "../../util.js";
 
@@ -14,9 +15,18 @@ export interface Message<T = any> {
   /** 1 on the first delivery. */
   attempt: number;
   groupId: string;
+  /** Acknowledges the message. Calling it again is a no-op. Throws if the message was already given back. */
+  ack(): Promise<void>;
+  /** Gives the message back: it is retried, or with retryable: false it goes straight to the dead letters. */
+  nack(options?: NackOptions): Promise<void>;
+  /** Adds the queue's visibility timeout to the lease once. Throws if the message is no longer in flight. */
+  extendLease(): Promise<void>;
 }
 
-/** Return normally to acknowledge the message. Throw to retry it (or throw NonRetryableError to give up). */
+/**
+ * With autoAck (the default): return normally to acknowledge the message, throw to retry it
+ * (or throw NonRetryableError to give up). Without autoAck you settle the message yourself.
+ */
 export type Handler<T = any> = (message: Message<T>) => void | Promise<void>;
 
 export interface ConsumeOptions {
@@ -24,6 +34,15 @@ export interface ConsumeOptions {
   prefetch?: number;
   /** The visibility timeout of the queue, used to renew leases of long-running handlers. Default 60. */
   visibilityTimeoutSeconds?: number;
+  /**
+   * true (default): returning acknowledges the message and throwing gives it back.
+   * false: the SDK never settles for you. Call message.ack() or message.nack() when you are done, in the
+   * handler or later, or queue.ack(id) from any process. A message left open keeps its slot in prefetch
+   * and returns to the queue if the worker stops renewing its lease.
+   */
+  autoAck?: boolean;
+  /** Renews the lease of a message until it is settled. Default true. Turn it off to manage leases yourself. */
+  autoExtendLease?: boolean;
   /** Connection problems and settlement warnings. Defaults to console.error. */
   onError?: (error: Error) => void;
 }
@@ -37,7 +56,6 @@ export interface Worker {
 
 type Stream = ClientDuplexStream<any, any>;
 
-// A key created a moment ago may not have reached Queue yet, and Queue answers permission_denied for unknown keys.
 const ROUTINE_SESSION_MS = 10_000;
 
 /** A connection that worked for a while and then dropped (idle timeout, proxy or server restart) is reopened without a report. */
@@ -45,7 +63,15 @@ export function isRoutineDisconnect(code: string, livedMs: number): boolean {
   return livedMs >= ROUTINE_SESSION_MS && (code === "unavailable" || code === "unknown" || code === "timeout");
 }
 
+// A key created a moment ago may not have reached Queue yet, and Queue answers permission_denied for unknown keys.
 const RETRYABLE = new Set(["unavailable", "permission_denied"]);
+
+interface DeliveryState {
+  status: "open" | "acked" | "nacked";
+  pending?: Promise<void>;
+  keeper?: LeaseKeeper;
+  handlerRunning: boolean;
+}
 
 class LeaseKeeper {
   private timer?: NodeJS.Timeout;
@@ -56,6 +82,7 @@ class LeaseKeeper {
     private readonly extend: () => Promise<{ accepted: boolean }>,
     private readonly leaseMs: number,
     private readonly onError: (error: Error) => void,
+    private readonly onLost: () => void,
   ) {
     this.expiresAt = Date.now() + leaseMs;
     this.schedule();
@@ -72,7 +99,7 @@ class LeaseKeeper {
       const result = await this.extend();
       if (this.stopped) return;
       if (!result.accepted) {
-        this.onError(new KarizError("failed_precondition", "lease was lost; the message may be processed again"));
+        this.onLost();
         return;
       }
       this.expiresAt += this.leaseMs;
@@ -101,6 +128,8 @@ export class ConsumerWorker implements Worker {
   private idle?: () => void;
   private readonly keepers = new Set<LeaseKeeper>();
   private readonly prefetch: number;
+  private readonly autoAck: boolean;
+  private readonly autoExtendLease: boolean;
   private readonly leaseMs: number;
   private readonly onError: (error: Error) => void;
 
@@ -114,6 +143,8 @@ export class ConsumerWorker implements Worker {
     if (!Number.isInteger(this.prefetch) || this.prefetch < 1 || this.prefetch > 100) {
       throw new KarizError("invalid_argument", "prefetch must be an integer from 1 to 100");
     }
+    this.autoAck = options.autoAck ?? true;
+    this.autoExtendLease = options.autoExtendLease ?? true;
     const visibility = options.visibilityTimeoutSeconds ?? 60;
     if (!(visibility >= 1)) throw new KarizError("invalid_argument", "visibilityTimeoutSeconds must be at least 1");
     this.leaseMs = visibility * 1000;
@@ -227,22 +258,47 @@ export class ConsumerWorker implements Worker {
   }
 
   private async process(stream: Stream, delivery: any): Promise<void> {
-    const keeper = new LeaseKeeper(
-      () => this.transport.unary("extendMessageLease", { queue: this.queue, messageId: delivery.messageId }),
-      this.leaseMs,
-      (error) => this.report(error),
-    );
-    this.keepers.add(keeper);
+    const state: DeliveryState = { status: "open", handlerRunning: true };
+    if (this.autoExtendLease) {
+      const keeper = new LeaseKeeper(
+        () => this.transport.unary("extendMessageLease", { queue: this.queue, messageId: delivery.messageId }),
+        this.leaseMs,
+        (error) => this.report(error),
+        () => {
+          if (state.handlerRunning) {
+            this.report(new KarizError("failed_precondition", "lease was lost; the message may be processed again"));
+          }
+          this.stopKeeper(state);
+        },
+      );
+      state.keeper = keeper;
+      this.keepers.add(keeper);
+    }
     let failure: unknown;
     let succeeded = false;
     try {
-      await this.handler(this.toMessage(delivery));
+      await this.handler(this.toMessage(delivery, state));
       succeeded = true;
     } catch (error) {
       failure = error;
     }
-    keeper.stop();
-    this.keepers.delete(keeper);
+    state.handlerRunning = false;
+    await state.pending?.catch(() => {});
+
+    if (!this.autoAck) {
+      if (!succeeded) {
+        this.stopKeeper(state);
+        const text = failure instanceof Error ? failure.message : String(failure);
+        this.report(new Error(`handler for message ${delivery.messageId} failed and autoAck is off, so the message stays open: ${text}`, { cause: failure }));
+      }
+      return;
+    }
+
+    this.stopKeeper(state);
+    if (state.status !== "open") {
+      if (!succeeded) this.report(failure instanceof Error ? failure : new Error(String(failure)));
+      return;
+    }
     if (succeeded) {
       await this.ack(stream, delivery);
       return;
@@ -253,7 +309,29 @@ export class ConsumerWorker implements Worker {
     await this.nack(stream, delivery, retryable, name.slice(0, 200), text.slice(0, 1000));
   }
 
-  private toMessage(delivery: any): Message {
+  private stopKeeper(state: DeliveryState): void {
+    if (!state.keeper) return;
+    state.keeper.stop();
+    this.keepers.delete(state.keeper);
+    state.keeper = undefined;
+  }
+
+  private settle(state: DeliveryState, target: "acked" | "nacked", run: () => Promise<void>): Promise<void> {
+    if (state.status === target) return state.pending ?? Promise.resolve();
+    if (state.status !== "open") {
+      return Promise.reject(new KarizError("failed_precondition", `the message was already ${state.status}`));
+    }
+    state.status = target;
+    this.stopKeeper(state);
+    state.pending = run().catch((error) => {
+      state.status = "open";
+      state.pending = undefined;
+      throw fromGrpc(error);
+    });
+    return state.pending;
+  }
+
+  private toMessage(delivery: any, state: DeliveryState): Message {
     const body = Buffer.from(delivery.payload);
     let data: unknown;
     try {
@@ -261,6 +339,7 @@ export class ConsumerWorker implements Worker {
     } catch (error) {
       throw new NonRetryableError("payload is not valid for its content type", { cause: error });
     }
+    const request = { queue: this.queue, messageId: delivery.messageId };
     return {
       id: delivery.messageId,
       data,
@@ -269,6 +348,22 @@ export class ConsumerWorker implements Worker {
       headers: delivery.headers ?? {},
       attempt: delivery.attempt,
       groupId: delivery.groupId,
+      ack: () => this.settle(state, "acked", async () => void (await this.unaryWithRetry("ackMessage", request))),
+      nack: (options: NackOptions = {}) =>
+        this.settle(state, "nacked", async () => {
+          const response = await this.unaryWithRetry("nackMessage", {
+            ...request,
+            retryable: options.retryable ?? true,
+            errorCode: (options.errorCode ?? "").slice(0, 200),
+            errorMessage: (options.errorMessage ?? "").slice(0, 1000),
+          });
+          if (!response.accepted) throw new KarizError("failed_precondition", "the message is not in flight");
+        }),
+      extendLease: async () => {
+        if (state.status !== "open") throw new KarizError("failed_precondition", `the message was already ${state.status}`);
+        const response = await this.unaryWithRetry("extendMessageLease", request);
+        if (!response.accepted) throw new KarizError("failed_precondition", "the message is not in flight or its lease has expired");
+      },
     };
   }
 
@@ -283,11 +378,10 @@ export class ConsumerWorker implements Worker {
     });
   }
 
-  private async unaryWithRetry(method: string, request: object): Promise<void> {
+  private async unaryWithRetry(method: string, request: object): Promise<any> {
     for (let attempt = 1; ; attempt++) {
       try {
-        await this.transport.unary(method, request);
-        return;
+        return await this.transport.unary(method, request);
       } catch (error) {
         if (!(error instanceof KarizError) || !RETRYABLE.has(error.code) || attempt >= 5) throw error;
         await sleep(jitter(300 * 2 ** (attempt - 1)));
