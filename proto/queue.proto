@@ -1,0 +1,248 @@
+syntax = "proto3";
+package kariz.queue.v1;
+option go_package = "kariz-queue/gen/queuev1;queuev1";
+import "google/protobuf/timestamp.proto";
+
+service QueueService {
+  rpc CreateQueue(CreateQueueRequest) returns (CreateQueueResponse);
+  rpc Publish(PublishRequest) returns (PublishResponse);
+  rpc Consume(stream ConsumeRequest) returns (stream ConsumeResponse);
+
+  // Settle a message by its message ID from any process, with no delivery
+  // token and no open Consume stream. All need queue:consume.
+  rpc AckMessage(AckMessageRequest) returns (AckMessageResponse);
+  rpc NackMessage(NackMessageRequest) returns (NackMessageResponse);
+  rpc ExtendMessageLease(ExtendMessageLeaseRequest) returns (ExtendMessageLeaseResponse);
+
+  // Management: all require queue:manage and never create a queue.
+  rpc GetQueue(GetQueueRequest) returns (GetQueueResponse);
+  rpc ListQueues(ListQueuesRequest) returns (ListQueuesResponse);
+  rpc UpdateQueue(UpdateQueueRequest) returns (QueueInfo);
+  // Starts deletion and returns at once; the queue and all its messages are
+  // removed in the background. The name is free again when that finishes.
+  rpc DeleteQueue(DeleteQueueRequest) returns (DeleteQueueResponse);
+  rpc ListDeadLetters(ListDeadLettersRequest) returns (ListDeadLettersResponse);
+  rpc GetDeadLetter(GetDeadLetterRequest) returns (GetDeadLetterResponse);
+  rpc RedriveDeadLetters(RedriveDeadLettersRequest) returns (RedriveDeadLettersResponse);
+}
+
+// Queues are found by name inside the Project of the API Key. Publish and
+// Consume create a missing queue when the key has queue:create. CreateQueue
+// is for creating one explicitly and fails if the name is taken.
+message CreateQueueRequest {
+  // 1 to 80 characters: letters, digits, dot, underscore, hyphen.
+  string name = 1;
+}
+message CreateQueueResponse {
+  string name = 1;
+  string queue_id = 2;
+}
+
+message PublishRequest {
+  string queue = 1;
+  bytes payload = 2;
+  string content_type = 3;
+  map<string, string> headers = 4;
+  // Optional, 1 to 255 characters, unique in the queue and kept for the life of
+  // the queue. Publishing the same ID again with the same content is a no-op
+  // that returns the first result; with different content it is rejected.
+  // When empty the server generates one.
+  string message_id = 5;
+  // Messages with the same group_id are delivered one at a time, in order.
+  string group_id = 6;
+  // Seconds before the message may be delivered; 0 to 94608000 (1095 days).
+  uint32 delay_seconds = 7;
+  // Maximum delivery attempts for this message; 1 to 50. When omitted, the
+  // queue's configured max_attempts is used.
+  optional uint32 max_attempts = 8;
+  // Optional absolute delivery time. Must not be combined with delay_seconds.
+  google.protobuf.Timestamp scheduled_at = 9;
+}
+message PublishResponse {
+  // The ID of the message, given or generated.
+  string message_id = 1;
+  bool duplicate = 2;
+}
+
+// The first message on a stream must be subscribe.
+message ConsumeRequest {
+  oneof command {
+    Subscribe subscribe = 1;
+    Ack ack = 2;
+    Nack nack = 3;
+    ExtendLease extend_lease = 4;
+  }
+}
+message Subscribe {
+  string queue = 1;
+  // 1 to 100; 0 means the default of 1.
+  uint32 prefetch = 2;
+}
+message Ack { string delivery_token = 1; }
+// Adds the queue's visibility timeout to the current lease of a delivery.
+message ExtendLease { string delivery_token = 1; }
+message Nack {
+  string delivery_token = 1;
+  // false sends the message straight to the dead-letter state.
+  bool retryable = 2;
+  string error_code = 3;
+  string error_message = 4;
+}
+
+message ConsumeResponse {
+  oneof event {
+    Delivery delivery = 1;
+    AckResult ack_result = 2;
+    NackResult nack_result = 3;
+    ExtendLeaseResult extend_lease_result = 4;
+  }
+}
+message Delivery {
+  string message_id = 1;
+  string delivery_token = 2;
+  bytes payload = 3;
+  string content_type = 4;
+  map<string, string> headers = 5;
+  uint32 attempt = 6;
+  string group_id = 7;
+}
+message ExtendLeaseResult {
+  string delivery_token = 1;
+  bool accepted = 2;
+  int64 lease_until_unix_ms = 3;
+}
+// True if this NACK settled the delivery or the token was already NACKed.
+// False for an unknown, expired, or previously ACKed token.
+message NackResult {
+  string delivery_token = 1;
+  bool accepted = 2;
+}
+// True if this ACK settled the delivery or the token was already ACKed.
+// False for an unknown, expired, or previously NACKed token.
+message AckResult {
+  string delivery_token = 1;
+  bool accepted = 2;
+}
+
+message QueueInfo {
+  string name = 1;
+  // active, paused, or deleting. ListQueues excludes deleting queues.
+  string status = 2;
+  uint32 max_attempts = 3;
+  uint32 visibility_timeout_seconds = 4;
+  int64 created_at_unix_ms = 5;
+}
+
+message GetQueueRequest { string queue = 1; }
+message GetQueueResponse {
+  QueueInfo queue = 1;
+  // Ready to deliver now.
+  uint64 ready = 2;
+  // Ready but waiting for a delay, a retry backoff or an earlier group message.
+  uint64 delayed = 3;
+  uint64 in_flight = 4;
+  uint64 dead_lettered = 5;
+}
+
+message ListQueuesRequest {
+  uint32 page_size = 1;
+  string page_token = 2;
+}
+message ListQueuesResponse {
+  repeated QueueInfo queues = 1;
+  string next_page_token = 2;
+}
+
+// Only the fields that are set are changed. Messages already in the queue keep
+// the max_attempts they were published with.
+message UpdateQueueRequest {
+  string queue = 1;
+  // active or paused
+  optional string status = 2;
+  // 1 to 50
+  optional uint32 max_attempts = 3;
+  // 1 to 43200
+  optional uint32 visibility_timeout_seconds = 4;
+}
+
+message DeleteQueueRequest { string queue = 1; }
+message DeleteQueueResponse {}
+
+message DeadLetter {
+  string message_id = 1;
+  string group_id = 2;
+  string content_type = 3;
+  uint64 payload_size = 4;
+  map<string, string> headers = 5;
+  uint32 attempt_count = 6;
+  uint32 redrive_count = 7;
+  string last_error_code = 8;
+  string last_error_message = 9;
+  int64 dead_lettered_at_unix_ms = 10;
+  int64 created_at_unix_ms = 11;
+}
+
+message ListDeadLettersRequest {
+  string queue = 1;
+  // 1 to 100, default 50
+  uint32 page_size = 2;
+  string page_token = 3;
+}
+message ListDeadLettersResponse {
+  repeated DeadLetter messages = 1;
+  string next_page_token = 2;
+}
+
+message GetDeadLetterRequest {
+  string queue = 1;
+  string message_id = 2;
+}
+message GetDeadLetterResponse {
+  DeadLetter message = 1;
+  bytes payload = 2;
+}
+
+// Send message_ids (1 to 100) or all = true, not both. A redriven message
+// starts a new processing cycle and goes to the end of its group.
+message RedriveDeadLettersRequest {
+  string queue = 1;
+  repeated string message_ids = 2;
+  // At most 1000 per call; repeat while has_more is true.
+  bool all = 3;
+}
+message RedriveDeadLettersResponse {
+  uint32 redriven = 1;
+  bool has_more = 2;
+}
+
+message AckMessageRequest {
+  string queue = 1;
+  string message_id = 2;
+}
+// state is "acked", or "already_acked" when it was acknowledged before. A
+// message that is waiting for a retry is completed; one that is in the
+// dead-letter state is rejected with FAILED_PRECONDITION (redrive it first).
+message AckMessageResponse { string state = 1; }
+
+message NackMessageRequest {
+  string queue = 1;
+  string message_id = 2;
+  // false sends the message straight to the dead-letter state.
+  bool retryable = 3;
+  string error_code = 4;
+  string error_message = 5;
+}
+// accepted is false when the existing message is not in_flight.
+// An unknown message_id returns NOT_FOUND.
+message NackMessageResponse { bool accepted = 1; }
+
+message ExtendMessageLeaseRequest {
+  string queue = 1;
+  string message_id = 2;
+}
+// accepted is false when the existing message is not in_flight or its lease
+// has already expired. An unknown message_id returns NOT_FOUND.
+message ExtendMessageLeaseResponse {
+  bool accepted = 1;
+  int64 lease_until_unix_ms = 2;
+}
