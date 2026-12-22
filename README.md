@@ -1,142 +1,178 @@
-# @kariz/sdk
+# `@kariz/sdk`
 
-KARIZ SDK for Node.js 18+. Today it covers **Queue**.
+The official KARIZ Queue client for Node.js. Publish messages, run workers, manage queues, and inspect or redrive dead letters.
+
+- **Node.js:** 18 or newer
+- **Transport:** gRPC with TLS; local endpoints use insecure gRPC
+- **Delivery:** at least once, with retries and dead-letter support
+
+## Install
 
 ```sh
 npm install @kariz/sdk
 ```
 
-## Send
+## Quick start
+
+Create a queue in KARIZ or with `queue.create()` (requires the `queue:create` scope), then publish and consume:
 
 ```ts
 import { Kariz } from "@kariz/sdk";
 
-const kariz = new Kariz({ apiKey: process.env.KARIZ_API_KEY });
+const kariz = new Kariz({ apiKey: "YOUR_KARIZ_API_KEY" });
+const queue = kariz.queue("welcome-emails");
 
-await kariz.queue("welcome-emails").send({
+await queue.send({
   to: "user@example.com",
   template: "welcome",
 });
-```
 
-The API key can also come from the `KARIZ_API_KEY` environment variable. It needs `queue:publish` to send, `queue:consume` to receive, and `queue:create` if the queue does not exist yet.
-
-`send` accepts JSON, a string, or a `Buffer` (up to 5 MB) and takes options:
-
-```ts
-await queue.send(data, {
-  messageId: "order-42",      // sending it again is a no-op
-  groupId: "customer-7",      // same group: one at a time, in order
-  delaySeconds: 60,           // or scheduledAt: new Date(...)
-  maxAttempts: 5,
-  headers: { source: "web" },
-});
-```
-
-Every send gets a random `messageId` when you do not pass one, so a retry after a network error never creates a duplicate.
-
-## Receive
-
-```ts
-const worker = kariz.queue("welcome-emails").consume(async (message) => {
+const worker = queue.consume(async (message) => {
   await sendEmail(message.data);
 }, { prefetch: 10 });
 
-process.on("SIGTERM", () => worker.close());
+// During shutdown:
+await worker.close();
+await kariz.close();
 ```
 
-- Return normally and the message is acknowledged. Throw and it is retried; after its maximum attempts it goes to the dead letters.
-- Throw `NonRetryableError` to skip the retries.
-- `prefetch` (default 1) is how many messages are handled at the same time.
-- Delivery is **at least once**: a message can arrive twice, so make handlers safe to repeat. `message.id` and `message.attempt` help.
-- Lease renewal is off by default. Set `autoExtendLease: true` for handlers that can run longer than the queue's visibility timeout; if that timeout is not 60 seconds, pass it as `leaseDurationSeconds` to `consume`.
-- A lost connection is reopened automatically, and an idle connection that a proxy closed is reopened silently. `onError` receives real problems (a refused key, a server that cannot be reached); it defaults to `console.error`.
-- `worker.close()` waits for running handlers (30 seconds by default), then disconnects. `kariz.close()` does this for all workers.
+Replace the placeholder with your API key; never commit a real key to source control. `sendEmail` represents your application code. The queue must exist before publishing or consuming.
 
-### Settle messages yourself
+## Authentication
 
-By default the SDK acknowledges on return and gives the message back on a throw. To take over, turn `autoAck` off:
+Pass the API key explicitly to the constructor. API keys require the relevant scope:
+
+| Operation | Scope |
+| --- | --- |
+| Publish messages | `queue:publish` |
+| Consume messages and settle by ID | `queue:consume` |
+| Create a queue | `queue:create` |
+| Manage queues and dead letters | `queue:manage` |
+
+## Publishing messages
+
+`send` accepts JSON values, strings, or `Buffer`s:
 
 ```ts
-queue.consume(async (message) => {
-  await message.extendLease();      // one more visibility timeout
+const result = await queue.send(
+  { orderId: "order-42" },
+  {
+    messageId: "order-42", // Stable ID makes application-level retries idempotent
+    groupId: "customer-7", // Messages in a group are delivered one at a time, in order
+    delaySeconds: 60, // Or use scheduledAt: new Date(...)
+    maxAttempts: 5,
+    headers: { source: "web" },
+  },
+);
+
+console.log(result.messageId, result.duplicate);
+```
+
+If omitted, `messageId` is generated automatically. The SDK also retries transient publish failures using the same ID.
+
+## Consuming messages
+
+Returning from a handler acknowledges the message. Throwing retries it; after the queue's maximum attempts, it moves to dead letters. Throw `NonRetryableError` to skip retries:
+
+```ts
+import { NonRetryableError } from "@kariz/sdk";
+
+const worker = queue.consume(async (message) => {
+  if (!message.data.email) {
+    throw new NonRetryableError("email is required");
+  }
+
+  await sendEmail(message.data);
+}, {
+  prefetch: 10,
+  onError: (error) => console.error(error),
+});
+```
+
+Delivery is **at least once**: a message can be delivered more than once, so make handlers safe to repeat. Use `message.id` and `message.attempt` to help identify deliveries.
+
+### Lease renewal
+
+Automatic lease renewal is **off by default**. Enable it for handlers that can run longer than the queue's configured visibility timeout:
+
+```ts
+const worker = queue.consume(async (message) => {
+  await sendEmail(message.data);
+}, {
+  autoExtendLease: true,
+  leaseDurationSeconds: 60,
+});
+```
+
+`leaseDurationSeconds` tells the consumer when to schedule renewals; it should match the queue's `visibilityTimeoutSeconds`. Set it to the queue's actual value when that value is not 60 seconds. Without renewal, a long-running handler may still be running when its message is delivered again.
+
+### Manual acknowledgement
+
+Set `autoAck: false` to settle messages yourself. A successful or failed handler is not automatically acknowledged or rejected:
+
+```ts
+const worker = queue.consume(async (message) => {
   await doWork(message.data);
   await message.ack();
-  // or: await message.nack({ retryable: false, errorCode: "bad_input", errorMessage: "..." });
+  // Or: await message.nack({ retryable: false, errorCode: "bad_input" });
 }, { autoAck: false });
 ```
 
-- With `autoAck: false` the SDK never acknowledges or gives a message back for you, not even when the handler throws (the error goes to `onError`). The message methods work in the default mode too, and calling `ack()` twice is harmless.
-- You do not have to settle inside the handler. Keep the `message` and call `message.ack()` later, or settle from any process with just the ID: `queue.ack(message.id)`.
-- Lease renewal is off by default. Set `autoExtendLease: true` to keep renewing an open message until it is settled; otherwise it returns to the queue when its lease expires. If the handler throws with `autoAck: false`, or the worker stops, renewals stop and the message returns after its lease runs out.
-- An open message uses one of the `prefetch` slots. The slot is freed when the message is settled, also from another process.
-- `worker.close()` does not wait for messages you left open.
-- Settling by ID acknowledges the message even if its lease already ran out and someone else has it, so make handlers safe to repeat.
+Use `message.extendLease()` to extend a message's lease once. To renew it automatically until settlement, also set `autoExtendLease: true`. An unsettled message uses a `prefetch` slot; if its lease expires, it can be delivered again. `worker.close()` does not wait for messages left open.
 
-`message.data` is parsed JSON, a string for text, or a `Buffer`. `message.body` is always the raw `Buffer`.
+The message methods are also available with the default `autoAck` behavior. Calling `ack()` twice is harmless. If settlement is performed from another process, use the message ID:
 
-## Manage queues
+```ts
+await queue.ack(messageId);
+await queue.nack(messageId, { retryable: false, errorCode: "invalid_message" });
+await queue.extendLease(messageId);
+```
 
-These need an API key with `queue:manage` (`ack`, `nack` and `extendLease` need `queue:consume`).
+Acknowledging by ID can settle a message even after its lease expires and it is delivered elsewhere. Make processing idempotent to avoid unwanted effects.
+
+## Queue management
+
+Queue information, updates, pause/resume, deletion, and dead-letter operations require `queue:manage`. Creating a queue requires `queue:create`.
 
 ```ts
 const queue = kariz.queue("welcome-emails");
 
-await queue.create();                 // fails with already_exists if the name is taken
-const info = await queue.info();      // status plus ready, delayed, inFlight, deadLettered
+await queue.create(); // Fails with already_exists if the queue exists
+const stats = await queue.info();
 await queue.update({ maxAttempts: 5, visibilityTimeoutSeconds: 120 });
-await queue.pause();                  // nothing is delivered and send() fails; messages stay
+await queue.pause();
 await queue.resume();
-await queue.delete();                 // finishes in the background
+await queue.delete(); // Deletion completes in the background
 
-for await (const q of kariz.queues()) console.log(q.name, q.status);
+for await (const item of kariz.queues()) {
+  console.log(item.name, item.status);
+}
 ```
 
-`maxAttempts` (1 to 50) is the number of tries before a message goes to the dead letters, and `visibilityTimeoutSeconds` (1 to 43200) is how long a delivered message is hidden from others. Each applies to messages and deliveries made after the change. If you change the visibility timeout and enable automatic lease renewal, pass the same value as `leaseDurationSeconds` to `consume`.
+`maxAttempts` (1–50) is the number of delivery attempts before a message moves to dead letters. `visibilityTimeoutSeconds` (1–43200) is how long a delivered message is hidden from other workers. Queue updates apply to messages and deliveries made after the change.
 
 ### Dead letters
+
+Inspect dead-lettered messages and redrive them for another set of attempts:
 
 ```ts
 for await (const dead of queue.deadLetters()) {
   console.log(dead.messageId, dead.lastErrorMessage);
 }
-const one = await queue.deadLetter("order-42");        // includes data
-await queue.redrive({ messageIds: ["order-42"] });     // or { all: true }; returns the count
-```
 
-### Settle by message ID
-
-From any process, with no open consumer:
-
-```ts
-await queue.ack("order-42");                           // "acked" or "already_acked"
-await queue.nack("order-42", { retryable: false });    // false if it is not in flight
-await queue.extendLease("order-42");
+const dead = await queue.deadLetter("order-42"); // Includes the message data
+await queue.redrive({ messageIds: ["order-42"] }); // Or { all: true }
 ```
 
 ## Errors
 
-Failures are `KarizError` with a `code`: `permission_denied` (also for a wrong or revoked key), `invalid_argument`, `already_exists` (same `messageId`, different content), `payload_too_large`, `unavailable`, `timeout`, and others.
+Errors are `KarizError` instances with a `code`, such as `permission_denied`, `invalid_argument`, `already_exists`, `payload_too_large`, `unavailable`, or `timeout`.
 
-## Testing locally
+## License
 
-```sh
-KARIZ_URL=localhost:3002 KARIZ_API_KEY=krz_test_... node app.js
-```
+This package is proprietary. Use is governed by the terms in [LICENSE](./LICENSE).
 
-Local addresses use plain gRPC; everything else uses TLS. `KARIZ_QUEUE_URL` remains supported as a legacy fallback.
+## Links
 
-## Development
-
-Development tooling follows Vitest's Node.js engine requirement (currently Node 20, 22, or 24+). The published SDK supports Node.js 18 or newer.
-
-```sh
-npm install
-npm test                      # unit tests
-KARIZ_TEST_URL=localhost:3002 KARIZ_TEST_KEY=krz_test_... npm test   # plus tests against a running Queue
-npm run generate              # after changing proto/queue/v1/queue.proto (copy it from kariz-queue first)
-```
-
-### Adding a service
-
-Shared gRPC setup, authentication metadata, deadlines, and error mapping live in `src/transport.ts`. Keep each service's implementation and generated protocol descriptor under its own `src/services/<service>` and `proto/<service>/v1` directories; `src/services/queue` is the current example. Service-specific transports reuse the shared `RpcTransport`, and the service API is exposed through `Kariz`.
+- [KARIZ](https://kariz.net)
+- [Source code](https://github.com/karizlabs/kariz-sdk-node)

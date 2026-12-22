@@ -2,7 +2,7 @@
   "name": "@kariz/sdk",
   "version": "0.1.0",
   "description": "KARIZ SDK for Node.js",
-  "license": "SEE LICENSE IN LICENSE",
+  "license": "Apache-2.0",
   "publishConfig": {
     "access": "public"
   },
