@@ -107,7 +107,7 @@ run("against a real Queue", () => {
         await new Promise((resolve) => setTimeout(resolve, 9000));
         done = true;
       },
-      { visibilityTimeoutSeconds: 3, autoExtendLease: true, ...quiet },
+      { leaseDurationSeconds: 3, autoExtendLease: true, ...quiet },
     );
     await queue.send({ slow: true });
     await waitFor(() => (done ? true : undefined), 20_000);
@@ -300,7 +300,7 @@ run("against a real Queue", () => {
       const worker = queue.consume((message) => void seen.push(message.id), {
         autoAck: false,
         autoExtendLease: true,
-        visibilityTimeoutSeconds: 2,
+        leaseDurationSeconds: 2,
         ...quiet,
       });
       await queue.send("one", { messageId: "first" });
@@ -346,7 +346,7 @@ run("against a real Queue", () => {
           if (message.attempt === 1) throw new Error("boom");
           return message.ack();
         },
-        { autoAck: false, visibilityTimeoutSeconds: 2, prefetch: 2, onError: (error) => void errors.push(error.message) },
+        { autoAck: false, leaseDurationSeconds: 2, prefetch: 2, onError: (error) => void errors.push(error.message) },
       );
       await queue.send("a");
       await waitFor(() => (attempts.length === 1 ? true : undefined));
@@ -394,7 +394,7 @@ run("against a real Queue", () => {
           attempts.push(message.attempt);
           if (message.attempt > 1) return message.ack();
         },
-        { autoAck: false, visibilityTimeoutSeconds: 2, prefetch: 2, ...quiet },
+        { autoAck: false, leaseDurationSeconds: 2, prefetch: 2, ...quiet },
       );
       await queue.send("a");
       await waitFor(() => (attempts.length === 2 ? true : undefined), 20_000);

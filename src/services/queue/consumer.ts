@@ -32,8 +32,8 @@ export type Handler<T = any> = (message: Message<T>) => void | Promise<void>;
 export interface ConsumeOptions {
   /** How many messages are handled at the same time, 1 to 100. Default 1. */
   prefetch?: number;
-  /** The visibility timeout of the queue, used to renew leases of long-running handlers. Default 60. */
-  visibilityTimeoutSeconds?: number;
+  /** Expected queue lease duration, used to schedule automatic renewals. Default 60. */
+  leaseDurationSeconds?: number;
   /**
    * true (default): returning acknowledges the message and throwing gives it back.
    * false: the SDK never settles for you. Call message.ack() or message.nack() when you are done, in the
@@ -145,9 +145,9 @@ export class ConsumerWorker implements Worker {
     }
     this.autoAck = options.autoAck ?? true;
     this.autoExtendLease = options.autoExtendLease ?? false;
-    const visibility = options.visibilityTimeoutSeconds ?? 60;
-    if (!(visibility >= 1)) throw new KarizError("invalid_argument", "visibilityTimeoutSeconds must be at least 1");
-    this.leaseMs = visibility * 1000;
+    const leaseDuration = options.leaseDurationSeconds ?? 60;
+    if (!(leaseDuration >= 1)) throw new KarizError("invalid_argument", "leaseDurationSeconds must be at least 1");
+    this.leaseMs = leaseDuration * 1000;
     this.onError = options.onError ?? ((error) => console.error(`[kariz] ${error.message}`));
     this.closed = new Promise((resolve) => (this.resolveClosed = resolve));
   }

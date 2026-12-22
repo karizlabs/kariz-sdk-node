@@ -49,7 +49,7 @@ process.on("SIGTERM", () => worker.close());
 - Throw `NonRetryableError` to skip the retries.
 - `prefetch` (default 1) is how many messages are handled at the same time.
 - Delivery is **at least once**: a message can arrive twice, so make handlers safe to repeat. `message.id` and `message.attempt` help.
-- Lease renewal is off by default. Set `autoExtendLease: true` for handlers that can run longer than the queue's visibility timeout; if that timeout is not 60 seconds, pass the same `visibilityTimeoutSeconds` to `consume`.
+- Lease renewal is off by default. Set `autoExtendLease: true` for handlers that can run longer than the queue's visibility timeout; if that timeout is not 60 seconds, pass it as `leaseDurationSeconds` to `consume`.
 - A lost connection is reopened automatically, and an idle connection that a proxy closed is reopened silently. `onError` receives real problems (a refused key, a server that cannot be reached); it defaults to `console.error`.
 - `worker.close()` waits for running handlers (30 seconds by default), then disconnects. `kariz.close()` does this for all workers.
 
@@ -92,7 +92,7 @@ await queue.delete();                 // finishes in the background
 for await (const q of kariz.queues()) console.log(q.name, q.status);
 ```
 
-`maxAttempts` (1 to 50) is the number of tries before a message goes to the dead letters, and `visibilityTimeoutSeconds` (1 to 43200) is how long a delivered message is hidden from others. Each applies to messages and deliveries made after the change. If you change the visibility timeout, pass the same value to `consume`.
+`maxAttempts` (1 to 50) is the number of tries before a message goes to the dead letters, and `visibilityTimeoutSeconds` (1 to 43200) is how long a delivered message is hidden from others. Each applies to messages and deliveries made after the change. If you change the visibility timeout and enable automatic lease renewal, pass the same value as `leaseDurationSeconds` to `consume`.
 
 ### Dead letters
 
