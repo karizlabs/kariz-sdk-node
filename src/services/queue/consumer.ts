@@ -247,7 +247,7 @@ export class ConsumerWorker implements Worker {
 
   private onDelivery(stream: Stream, delivery: any): void {
     if (this.closing) {
-      void this.nack(stream, delivery, true, "worker_closing", "worker is shutting down");
+      void this.nack(delivery, true, "worker_closing", "worker is shutting down");
       return;
     }
     this.inflight++;
@@ -300,13 +300,13 @@ export class ConsumerWorker implements Worker {
       return;
     }
     if (succeeded) {
-      await this.ack(stream, delivery);
+      await this.ack(delivery);
       return;
     }
     const retryable = !(failure instanceof NonRetryableError);
     const name = failure instanceof Error ? failure.name : "Error";
     const text = failure instanceof Error ? failure.message : String(failure);
-    await this.nack(stream, delivery, retryable, name.slice(0, 200), text.slice(0, 1000));
+    await this.nack(delivery, retryable, name.slice(0, 200), text.slice(0, 1000));
   }
 
   private stopKeeper(state: DeliveryState): void {
@@ -367,17 +367,6 @@ export class ConsumerWorker implements Worker {
     };
   }
 
-  private async writeOnStream(stream: Stream, command: object): Promise<boolean> {
-    if (this.stream !== stream || !stream.writable) return false;
-    return new Promise<boolean>((resolve) => {
-      try {
-        stream.write(command, (error?: Error | null) => resolve(!error));
-      } catch {
-        resolve(false);
-      }
-    });
-  }
-
   private async unaryWithRetry(method: string, request: object): Promise<any> {
     for (let attempt = 1; ; attempt++) {
       try {
@@ -389,8 +378,7 @@ export class ConsumerWorker implements Worker {
     }
   }
 
-  private async ack(stream: Stream, delivery: any): Promise<void> {
-    if (await this.writeOnStream(stream, { ack: { deliveryToken: delivery.deliveryToken } })) return;
+  private async ack(delivery: any): Promise<void> {
     try {
       await this.unaryWithRetry("ackMessage", { queue: this.queue, messageId: delivery.messageId });
     } catch (error) {
@@ -398,8 +386,7 @@ export class ConsumerWorker implements Worker {
     }
   }
 
-  private async nack(stream: Stream, delivery: any, retryable: boolean, errorCode: string, errorMessage: string): Promise<void> {
-    if (await this.writeOnStream(stream, { nack: { deliveryToken: delivery.deliveryToken, retryable, errorCode, errorMessage } })) return;
+  private async nack(delivery: any, retryable: boolean, errorCode: string, errorMessage: string): Promise<void> {
     try {
       await this.unaryWithRetry("nackMessage", { queue: this.queue, messageId: delivery.messageId, retryable, errorCode, errorMessage });
     } catch (error) {
