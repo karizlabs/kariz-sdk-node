@@ -1,4 +1,4 @@
-# `@kariz/sdk`
+# kariz-sdk-node
 
 The official KARIZ Queue client for Node.js. Publish messages, run workers, manage queues, and inspect or redrive dead letters.
 
