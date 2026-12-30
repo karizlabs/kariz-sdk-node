@@ -175,4 +175,5 @@ This package is licensed under the [Apache License, Version 2.0](./LICENSE).
 ## Links
 
 - [KARIZ](https://kariz.net)
+- [NPM package](https://www.npmjs.com/package/@kariz/sdk)
 - [Source code](https://github.com/karizlabs/kariz-sdk-node)
