@@ -1,6 +1,6 @@
 {
   "name": "@kariz/sdk",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "KARIZ SDK for Node.js",
   "license": "Apache-2.0",
   "publishConfig": {
