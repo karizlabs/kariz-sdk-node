@@ -1,6 +1,7 @@
 {
   "name": "@kariz/sdk",
   "version": "0.2.0",
+  "homepage": "https://kariz.net/en#products",
   "description": "KARIZ SDK for Node.js",
   "license": "Apache-2.0",
   "publishConfig": {
